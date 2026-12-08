@@ -25,7 +25,11 @@ class Outbox(Base):
     event_type: Mapped[str] = mapped_column(String(255), nullable=False)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
     status: Mapped[OutboxStatus] = mapped_column(
-        SAEnum(OutboxStatus, name="outbox_status"),
+        SAEnum(
+            OutboxStatus,
+            name="outbox_status",
+            values_callable=lambda enum_cls: [m.value for m in enum_cls],
+        ),
         default=OutboxStatus.NEW,
         nullable=False,
     )

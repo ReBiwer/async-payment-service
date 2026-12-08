@@ -23,6 +23,10 @@ class PaymentStatus(str, Enum):
     FAILED = "failed"
 
 
+def _values(enum_cls: type[Enum]) -> list[str]:
+    return [member.value for member in enum_cls]
+
+
 class Payment(Base):
     __tablename__ = "payments"
 
@@ -31,12 +35,12 @@ class Payment(Base):
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     currency: Mapped[Currency] = mapped_column(
-        SAEnum(Currency, name="currency"), nullable=False
+        SAEnum(Currency, name="currency", values_callable=_values), nullable=False
     )
     description: Mapped[str | None] = mapped_column(String(1024))
     metadata_: Mapped[dict | None] = mapped_column("metadata", JSONB)
     status: Mapped[PaymentStatus] = mapped_column(
-        SAEnum(PaymentStatus, name="payment_status"),
+        SAEnum(PaymentStatus, name="payment_status", values_callable=_values),
         default=PaymentStatus.PENDING,
         nullable=False,
     )
