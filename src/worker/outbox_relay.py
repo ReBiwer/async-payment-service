@@ -4,7 +4,7 @@ import asyncio
 import logging
 import signal
 
-from src.broker.rabbit import broker, payments_new_queue
+from src.broker.rabbit import broker, declare_topology, payments_new_queue
 from src.db.db import SessionLocal
 from src.log_config import configure_logging
 from src.repositories.outbox import OutboxRepository
@@ -49,7 +49,7 @@ async def run(stop: asyncio.Event | None = None) -> None:
     signal.signal(signal.SIGTERM, shutdown)
 
     await broker.start()
-    await broker.declare_queue(payments_new_queue)
+    await declare_topology()
     logger.info("outbox relay started")
 
     try:
