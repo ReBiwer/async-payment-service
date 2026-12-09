@@ -1,11 +1,12 @@
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.outbox import Outbox
-from src.models.payment import Payment
+from src.models.payment import Payment, PaymentStatus
 from src.schemas.payments import PaymentCreate
 
 
@@ -29,6 +30,23 @@ class PaymentsRepository:
         """Ищет платёж, созданный с этим Idempotency-Key."""
         stmt = select(Payment).where(Payment.idempotency_key == idempotency_key)
         return await self._session.scalar(stmt)
+
+    async def complete(
+        self, payment_id: uuid.UUID, status: PaymentStatus
+    ) -> Payment | None:
+        """Переводит платёж из pending в финальный статус и ставит processed_at.
+
+        Возвращает None, если платежа нет или его уже обработал другой консьюмер.
+        """
+        async with self._session.begin():
+            payment = await self._session.get(Payment, payment_id)
+            if payment is None or payment.status is not PaymentStatus.PENDING:
+                return None
+
+            payment.status = status
+            payment.processed_at = datetime.now(UTC)
+
+        return payment
 
     async def create(
         self,
