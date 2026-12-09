@@ -34,6 +34,9 @@ async def publish_pending() -> int:
             repository.mark_published(event)
             published += 1
 
+    if published:
+        logger.info("published %s outbox events", published)
+
     return published
 
 
