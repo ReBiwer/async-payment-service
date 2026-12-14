@@ -15,6 +15,14 @@ JITTER = 0.5
 RETRYABLE_STATUSES = frozenset({408, 429})
 
 
+class WebhookDeliveryError(Exception):
+    """Webhook не доставлен после всех попыток отправки."""
+
+    def __init__(self, payment_id: object) -> None:
+        self.payment_id = payment_id
+        super().__init__(f"webhook for {payment_id} is not delivered")
+
+
 def build_payload(payment: Payment) -> dict:
     """Собирает тело уведомления для клиента."""
     return {
@@ -22,9 +30,7 @@ def build_payload(payment: Payment) -> dict:
         "status": payment.status.value,
         "amount": str(payment.amount),
         "currency": payment.currency.value,
-        "processed_at": payment.processed_at.isoformat()
-        if payment.processed_at
-        else None,
+        "processed_at": payment.processed_at.isoformat() if payment.processed_at else None,
     }
 
 
@@ -51,8 +57,7 @@ async def notify(payment: Payment) -> bool:
                     return True
 
                 retryable = (
-                    response.status_code >= 500
-                    or response.status_code in RETRYABLE_STATUSES
+                    response.status_code >= 500 or response.status_code in RETRYABLE_STATUSES
                 )
                 if not retryable:
                     logger.error(
@@ -63,11 +68,7 @@ async def notify(payment: Payment) -> bool:
                     return False
 
             if attempt < ATTEMPTS:
-                await asyncio.sleep(
-                    BASE_DELAY * 2 ** (attempt - 1) + random.random() * JITTER
-                )
+                await asyncio.sleep(BASE_DELAY * 2 ** (attempt - 1) + random.random() * JITTER)
 
-    logger.error(
-        "webhook for %s was not delivered after %s attempts", payment.id, ATTEMPTS
-    )
+    logger.error("webhook for %s was not delivered after %s attempts", payment.id, ATTEMPTS)
     return False

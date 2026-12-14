@@ -15,12 +15,24 @@ def fake_message(headers: dict | None = None) -> RabbitMessage:
     return cast(RabbitMessage, SimpleNamespace(headers=headers or {}))
 
 
-def record_notify(notified: list[object]):
+def record_notify(notified: list[object], delivered: bool = True):
     async def notify(payment) -> bool:
         notified.append(payment)
-        return True
+        return delivered
 
     return notify
+
+
+def make_payment(
+    status: PaymentStatus = PaymentStatus.PENDING,
+    webhook_url: str | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid4(),
+        status=status,
+        webhook_url=webhook_url,
+        webhook_delivered_at=None,
+    )
 
 
 @pytest.fixture
@@ -40,10 +52,6 @@ def published(monkeypatch) -> list[dict]:
 
     monkeypatch.setattr(consumer, "broker", SimpleNamespace(publish=fake_publish))
     return calls
-
-
-def make_payment(status: PaymentStatus = PaymentStatus.PENDING) -> SimpleNamespace:
-    return SimpleNamespace(id=uuid4(), status=status, webhook_url=None)
 
 
 async def test_unknown_payment_is_skipped(monkeypatch) -> None:
@@ -87,9 +95,10 @@ async def test_already_processed_payment_is_skipped(monkeypatch) -> None:
 async def test_status_depends_on_success_rate(
     monkeypatch, no_sleep, random_value, expected
 ) -> None:
-    payment = make_payment()
+    payment = make_payment(webhook_url="http://hook.test/notify")
     captured: list[PaymentStatus] = []
     notified: list[object] = []
+    delivered: list[object] = []
 
     async def load(_payment_id):
         return payment
@@ -98,8 +107,12 @@ async def test_status_depends_on_success_rate(
         captured.append(status)
         return SimpleNamespace(**{**payment.__dict__, "status": status})
 
+    async def mark_delivered(payment_id):
+        delivered.append(payment_id)
+
     monkeypatch.setattr(consumer, "load_payment", load)
     monkeypatch.setattr(consumer, "complete_payment", complete)
+    monkeypatch.setattr(consumer, "mark_webhook_delivered", mark_delivered)
     monkeypatch.setattr(consumer, "notify", record_notify(notified))
     monkeypatch.setattr(consumer.random, "random", lambda: random_value)
     monkeypatch.setattr(consumer.random, "uniform", lambda low, high: 0.0)
@@ -108,6 +121,7 @@ async def test_status_depends_on_success_rate(
 
     assert captured == [expected]
     assert len(notified) == 1
+    assert delivered == [payment.id]
 
 
 async def test_failure_republishes_message_with_attempt_header(
@@ -123,6 +137,20 @@ async def test_failure_republishes_message_with_attempt_header(
     assert len(published) == 1
     assert published[0]["queue"] is consumer.payments_new_queue
     assert published[0]["headers"] == {"x-attempt": 1}
+
+
+async def test_webhook_failure_moves_event_to_dlq(monkeypatch, no_sleep, published) -> None:
+    async def failing_process(_payload):
+        raise consumer.WebhookDeliveryError("p-1")
+
+    monkeypatch.setattr(consumer, "process", failing_process)
+
+    await consumer.handle_payment({"payment_id": "x"}, fake_message())
+
+    assert len(published) == 1
+    assert published[0]["queue"] is consumer.payments_dlq
+    assert published[0]["headers"]["x-attempt"] == 1
+    assert "webhook" in published[0]["headers"]["x-error"]
 
 
 async def test_third_failure_moves_message_to_dlq(monkeypatch, no_sleep, published) -> None:

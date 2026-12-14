@@ -1,8 +1,16 @@
+import logging
+
 from faststream.rabbit import ExchangeType, RabbitBroker, RabbitExchange, RabbitQueue
+from faststream.rabbit.schemas.channel import Channel
 
 from src.settings import settings
 
-broker = RabbitBroker(settings.URL_RABBIT)
+logger = logging.getLogger(__name__)
+
+broker = RabbitBroker(
+    settings.URL_RABBIT,
+    default_channel=Channel(prefetch_count=settings.RABBITMQ_PREFETCH_COUNT),
+)
 
 PAYMENTS_EVENT = "payment.created"
 
@@ -31,3 +39,11 @@ async def declare_topology() -> None:
     await broker.declare_queue(payments_new_queue)
     dead_letter_queue = await broker.declare_queue(payments_dlq)
     await dead_letter_queue.bind(exchange, routing_key=payments_dlq.routing_key)
+
+
+async def start_broker() -> None:
+    """Сначала подключение и топология, только потом запуск обработки сообщений."""
+    await broker.connect()
+    await declare_topology()
+    await broker.start()
+    logger.info("broker started, prefetch=%s", settings.RABBITMQ_PREFETCH_COUNT)

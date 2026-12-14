@@ -112,3 +112,41 @@ async def test_complete_ignores_already_processed_payment(session_factory) -> No
         stored = await session.get(Payment, payment.id)
         assert stored is not None
         assert stored.status is PaymentStatus.SUCCEEDED
+
+
+async def test_parallel_complete_has_single_winner(session_factory) -> None:
+    async with session_factory() as session:
+        payment, _ = await PaymentsRepository(session).create(payload(), "key-race")
+
+    async def finish(status: PaymentStatus) -> Payment | None:
+        async with session_factory() as session:
+            return await PaymentsRepository(session).complete(payment.id, status)
+
+    results = await asyncio.gather(
+        finish(PaymentStatus.SUCCEEDED),
+        finish(PaymentStatus.FAILED),
+        finish(PaymentStatus.SUCCEEDED),
+        finish(PaymentStatus.FAILED),
+    )
+
+    winners = [result for result in results if result is not None]
+    assert len(winners) == 1
+
+    async with session_factory() as session:
+        stored = await session.get(Payment, payment.id)
+        assert stored is not None
+        assert stored.status is winners[0].status
+
+
+async def test_mark_webhook_delivered_sets_timestamp(session_factory) -> None:
+    async with session_factory() as session:
+        payment, _ = await PaymentsRepository(session).create(payload(), "key-hook")
+        await PaymentsRepository(session).complete(payment.id, PaymentStatus.SUCCEEDED)
+
+    async with session_factory() as session:
+        await PaymentsRepository(session).mark_webhook_delivered(payment.id)
+
+    async with session_factory() as session:
+        stored = await session.get(Payment, payment.id)
+        assert stored is not None
+        assert stored.webhook_delivered_at is not None

@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     RABBITMQ_PASSWORD: str
     RABBITMQ_HOST: str
     RABBITMQ_PORT: int
+    RABBITMQ_PREFETCH_COUNT: int = 10
 
     OUTBOX_BATCH_SIZE: int = 100
     OUTBOX_POLL_INTERVAL: float = 1.0

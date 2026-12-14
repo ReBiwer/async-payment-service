@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,22 +31,31 @@ class PaymentsRepository:
         stmt = select(Payment).where(Payment.idempotency_key == idempotency_key)
         return await self._session.scalar(stmt)
 
-    async def complete(
-        self, payment_id: uuid.UUID, status: PaymentStatus
-    ) -> Payment | None:
-        """Переводит платёж из pending в финальный статус и ставит processed_at.
+    async def complete(self, payment_id: uuid.UUID, status: PaymentStatus) -> Payment | None:
+        """Атомарно переводит платёж из pending в финальный статус.
 
-        Возвращает None, если платежа нет или его уже обработал другой консьюмер.
+        Статус меняется одним UPDATE с условием status = 'pending', поэтому из двух
+        одновременных консьюмеров строку обновит только один. Возвращает None,
+        если платежа нет или его уже обработали.
         """
+        stmt = (
+            update(Payment)
+            .where(Payment.id == payment_id, Payment.status == PaymentStatus.PENDING)
+            .values(status=status, processed_at=datetime.now(UTC))
+            .returning(Payment)
+        )
         async with self._session.begin():
-            payment = await self._session.get(Payment, payment_id)
-            if payment is None or payment.status is not PaymentStatus.PENDING:
-                return None
+            return await self._session.scalar(stmt)
 
-            payment.status = status
-            payment.processed_at = datetime.now(UTC)
-
-        return payment
+    async def mark_webhook_delivered(self, payment_id: uuid.UUID) -> None:
+        """Фиксирует время успешной доставки webhook для платежа."""
+        stmt = (
+            update(Payment)
+            .where(Payment.id == payment_id)
+            .values(webhook_delivered_at=datetime.now(UTC))
+        )
+        async with self._session.begin():
+            await self._session.execute(stmt)
 
     async def create(
         self,

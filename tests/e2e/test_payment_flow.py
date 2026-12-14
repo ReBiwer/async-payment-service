@@ -2,13 +2,16 @@
 
 import uuid
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
+from faststream.rabbit import RabbitMessage
 from sqlalchemy import select
 
 from src.models.outbox import Outbox, OutboxStatus
 from src.models.payment import Payment, PaymentStatus
 from src.worker import consumer, outbox_relay, webhook
+from src.worker.webhook import WebhookDeliveryError
 
 
 @pytest.fixture
@@ -151,9 +154,41 @@ async def test_webhook_client_error_is_not_retried(
 
     await create_payment(client, api_key, webhook.url("/hook"))
     await outbox_relay.publish_pending()
-    await consumer.process(relayed[0])
+
+    with pytest.raises(WebhookDeliveryError):
+        await consumer.process(relayed[0])
 
     assert len(webhook.requests) == 1
+
+
+async def test_webhook_failure_sends_event_to_dlq(
+    client, api_key, webhook, relayed, session_factory, monkeypatch
+) -> None:
+    monkeypatch.setattr(consumer.random, "random", lambda: 0.1)
+    webhook.responses.extend([500, 500, 500])
+
+    created = await create_payment(client, api_key, webhook.url("/hook"))
+    await outbox_relay.publish_pending()
+
+    dlq_messages: list[dict] = []
+
+    async def fake_publish(payload, queue=None, persist=False, headers=None):
+        dlq_messages.append({"payload": payload, "queue": queue, "headers": headers})
+
+    monkeypatch.setattr(consumer, "broker", SimpleNamespace(publish=fake_publish))
+
+    message = cast(RabbitMessage, SimpleNamespace(headers={}))
+    await consumer.handle_payment(relayed[0], message)
+
+    assert len(webhook.requests) == 3
+    assert len(dlq_messages) == 1
+    assert dlq_messages[0]["queue"] is consumer.payments_dlq
+    assert dlq_messages[0]["headers"]["x-error"] == (
+        f"webhook for {created['payment_id']} is not delivered"
+    )
+
+    payment = await stored_payment(session_factory, created["payment_id"])
+    assert payment.webhook_delivered_at is None
 
 
 async def test_malformed_event_does_not_break_consumer(session_factory) -> None:

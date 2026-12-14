@@ -1,10 +1,11 @@
 """Ретранслятор outbox: переносит неопубликованные события в RabbitMQ."""
 
 import asyncio
+import contextlib
 import logging
 import signal
 
-from src.broker.rabbit import broker, declare_topology, payments_new_queue
+from src.broker.rabbit import broker, payments_new_queue, start_broker
 from src.db.db import SessionLocal
 from src.log_config import configure_logging
 from src.repositories.outbox import OutboxRepository
@@ -23,9 +24,7 @@ async def publish_pending() -> int:
 
         for event in events:
             try:
-                await broker.publish(
-                    event.payload, queue=payments_new_queue, persist=True
-                )
+                await broker.publish(event.payload, queue=payments_new_queue, persist=True)
             except Exception:
                 logger.exception("outbox event %s was not published", event.id)
                 repository.mark_attempt_failed(event)
@@ -51,8 +50,7 @@ async def run(stop: asyncio.Event | None = None) -> None:
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    await broker.start()
-    await declare_topology()
+    await start_broker()
     logger.info("outbox relay started")
 
     try:
@@ -60,12 +58,8 @@ async def run(stop: asyncio.Event | None = None) -> None:
             if await publish_pending():
                 continue
 
-            try:
-                await asyncio.wait_for(
-                    stop.wait(), timeout=settings.OUTBOX_POLL_INTERVAL
-                )
-            except TimeoutError:
-                pass
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=settings.OUTBOX_POLL_INTERVAL)
     finally:
         await broker.stop()
         logger.info("outbox relay stopped")
